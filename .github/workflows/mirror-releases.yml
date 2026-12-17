@@ -3,7 +3,8 @@ name: Mirror Releases
 # Runs only in this public release repo (vlT-vl/pmxtools-release). Polls the
 # private source repo vlT-vl/pmxtools for releases not yet mirrored here and
 # republishes each one as an exact copy (same tag, same assets, changelog
-# section as notes). No source code is ever copied: only release assets and
+# section as notes). A release already mirrored is completed with any asset
+# that was added later on the private release (e.g. the macOS zips). No source code is ever copied: only release assets and
 # the matching CHANGELOG.md section.
 on:
   schedule:
@@ -46,7 +47,20 @@ jobs:
 
           while IFS=$'\t' read -r tag prerelease; do
             if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "already mirrored: ${tag}"
+              GH_TOKEN="$SOURCE_TOKEN" gh release view "$tag" --repo "$SOURCE_REPO" --json assets --jq '.assets[].name' | sort > /tmp/source-assets.txt
+              gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > /tmp/public-assets.txt
+              missing="$(comm -23 /tmp/source-assets.txt /tmp/public-assets.txt)"
+              if [ -z "$missing" ]; then
+                echo "already mirrored: ${tag}"
+                continue
+              fi
+              echo "completing ${tag}, missing assets: $(echo "$missing" | tr '\n' ' ')"
+              rm -rf /tmp/mirror-assets
+              mkdir -p /tmp/mirror-assets
+              while IFS= read -r asset; do
+                GH_TOKEN="$SOURCE_TOKEN" gh release download "$tag" --repo "$SOURCE_REPO" --dir /tmp/mirror-assets --pattern "$asset" --clobber
+                gh release upload "$tag" "/tmp/mirror-assets/${asset}" --repo "$GITHUB_REPOSITORY" --clobber
+              done <<< "$missing"
               continue
             fi
 
